@@ -13,19 +13,30 @@
     <div class="history-grid">
       <div 
         v-for="(item, index) in history" 
-        :key="item.timestamp + '-' + index"
+        :key="item.id || (item.timestamp + '-' + index)"
         class="history-item glass-card"
       >
-        <div class="history-image" @click="previewItem(item)">
-          <img 
-            :src="item.url" 
-            :alt="item.prompt"
-            class="thumbnail"
-            loading="lazy"
-          />
-          <div class="image-overlay">
-            <span class="preview-hint">点击预览</span>
+        <div class="history-image-wrapper">
+          <div class="history-image" @click="previewItem(item)">
+            <img 
+              :src="item.url" 
+              :alt="item.prompt"
+              class="thumbnail"
+              loading="lazy"
+              @error="onImageError(item, index)"
+            />
+            <div class="image-overlay">
+              <span class="preview-hint">点击预览</span>
+            </div>
           </div>
+          <button 
+            class="favorite-btn" 
+            :class="{ 'is-favorite': isFavorite(item.id) }"
+            @click.stop="toggleFavorite(item)"
+            :title="isFavorite(item.id) ? '取消收藏' : '收藏'"
+          >
+            {{ isFavorite(item.id) ? '❤️' : '🤍' }}
+          </button>
         </div>
         
         <div class="history-info">
@@ -38,8 +49,14 @@
         </div>
         
         <div class="history-actions">
+          <button class="action-btn" @click="previewItem(item)" title="预览">
+            🔍 预览
+          </button>
           <button class="action-btn" @click="downloadItem(item)" title="下载">
             💾 下载
+          </button>
+          <button class="action-btn" @click="copyItemUrl(item)" title="复制链接">
+            📋 复制
           </button>
           <button class="action-btn" @click="$emit('regenerate', item)" title="重新生成">
             🔄 重生成
@@ -60,6 +77,10 @@
         </div>
       </div>
     </div>
+    
+    <div class="toast" v-if="showToast">
+      {{ toastMessage }}
+    </div>
   </div>
 </template>
 
@@ -73,9 +94,12 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['delete', 'regenerate', 'preview'])
+const emit = defineEmits(['delete', 'regenerate', 'preview', 'favorite'])
 
 const showClearConfirm = ref(false)
+const showToast = ref(false)
+const toastMessage = ref('')
+const favorites = ref(new Set())
 
 const styleNames = {
   'none': '无',
@@ -126,6 +150,53 @@ const downloadItem = async (item) => {
     console.error('下载失败:', error)
     window.open(item.url, '_blank')
   }
+}
+
+const showToastMessage = (message) => {
+  toastMessage.value = message
+  showToast.value = true
+  setTimeout(() => {
+    showToast.value = false
+  }, 2000)
+}
+
+const isFavorite = (imageId) => {
+  return favorites.value.has(imageId)
+}
+
+const toggleFavorite = (item) => {
+  if (favorites.value.has(item.id)) {
+    favorites.value.delete(item.id)
+    showToastMessage('已取消收藏')
+  } else {
+    favorites.value.add(item.id)
+    showToastMessage('已添加到收藏')
+  }
+  emit('favorite', { image: item, isFavorite: favorites.value.has(item.id) })
+}
+
+const copyItemUrl = async (item) => {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(item.url)
+      showToastMessage('链接已复制到剪贴板')
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = item.url
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      document.body.removeChild(textarea)
+      showToastMessage('链接已复制到剪贴板')
+    }
+  } catch (error) {
+    console.error('复制失败:', error)
+    showToastMessage('复制失败，请手动复制')
+  }
+}
+
+const onImageError = (item, index) => {
+  console.warn(`历史图片加载失败: ${item.url}`)
 }
 
 const clearAll = () => {
@@ -336,6 +407,66 @@ const clearAll = () => {
 
 .confirm-btn:hover {
   background: rgba(239, 68, 68, 1);
+}
+
+.history-image-wrapper {
+  position: relative;
+}
+
+.favorite-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.5);
+  border: none;
+  color: white;
+  font-size: 16px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.3s ease;
+  backdrop-filter: blur(4px);
+  z-index: 10;
+}
+
+.favorite-btn:hover {
+  background: rgba(0, 0, 0, 0.7);
+  transform: scale(1.1);
+}
+
+.favorite-btn.is-favorite {
+  background: rgba(239, 68, 68, 0.4);
+}
+
+.toast {
+  position: fixed;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(99, 102, 241, 0.95);
+  color: white;
+  padding: 12px 24px;
+  border-radius: 8px;
+  font-size: 14px;
+  animation: slideUp 0.3s ease;
+  z-index: 2000;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 20px rgba(99, 102, 241, 0.4);
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
 }
 
 @media (max-width: 768px) {
