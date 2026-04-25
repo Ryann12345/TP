@@ -19,7 +19,7 @@
         <div class="history-image-wrapper">
           <div class="history-image" @click="previewItem(item)">
             <img 
-              :src="item.url" 
+              :src="item.proxyUrl || getProxyUrl(item.url)" 
               :alt="item.prompt"
               class="thumbnail"
               loading="lazy"
@@ -101,6 +101,16 @@ const showToast = ref(false)
 const toastMessage = ref('')
 const favorites = ref(new Set())
 
+const getProxyUrl = (originalUrl) => {
+  try {
+    const urlObj = new URL(originalUrl)
+    const pathAndQuery = urlObj.pathname + urlObj.search
+    return `/api/image-proxy${pathAndQuery}`
+  } catch (e) {
+    return originalUrl
+  }
+}
+
 const styleNames = {
   'none': '无',
   'photographic': '摄影',
@@ -134,21 +144,36 @@ const previewItem = (item) => {
 }
 
 const downloadItem = async (item) => {
+  const proxyUrl = item.proxyUrl || getProxyUrl(item.url)
+  
   try {
-    const response = await fetch(item.url)
+    const response = await fetch(proxyUrl, {
+      method: 'GET',
+      credentials: 'same-origin'
+    })
+    
+    if (!response.ok) {
+      throw new Error(`下载失败: ${response.status}`)
+    }
+    
     const blob = await response.blob()
-    const url = URL.createObjectURL(blob)
+    const blobUrl = URL.createObjectURL(blob)
     
     const a = document.createElement('a')
-    a.href = url
+    a.href = blobUrl
     a.download = `ai-generated-${item.timestamp}.jpg`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+    URL.revokeObjectURL(blobUrl)
+    
+    showToastMessage('下载已开始')
   } catch (error) {
     console.error('下载失败:', error)
-    window.open(item.url, '_blank')
+    showToastMessage('下载中...')
+    setTimeout(() => {
+      window.open(item.url, '_blank')
+    }, 500)
   }
 }
 
