@@ -8,14 +8,14 @@
         v-model="prompt"
         class="textarea-box"
         placeholder="描述你想要生成的图片内容..."
-        :disabled="isLoading"
+        :disabled="isGenerating"
       ></textarea>
       
       <div class="error-message" v-if="showError">
         {{ errorMessage }}
       </div>
 
-      <div class="examples-section" v-if="!prompt">
+      <div class="examples-section" v-if="!prompt && !isGenerating">
         <span class="examples-label">试试这些示例：</span>
         <div class="examples-list">
           <button
@@ -23,7 +23,7 @@
             :key="index"
             class="example-btn btn-secondary"
             @click="useExample(example)"
-            :disabled="isLoading"
+            :disabled="isGenerating"
           >
             {{ example }}
           </button>
@@ -34,7 +34,7 @@
     <div class="options-grid">
       <div class="option-item">
         <label class="form-label">图片比例</label>
-        <select v-model="selectedRatio" class="select-box" :disabled="isLoading">
+        <select v-model="selectedRatio" class="select-box" :disabled="isGenerating">
           <option value="1:1">1:1 (方形)</option>
           <option value="16:9">16:9 (横屏)</option>
           <option value="9:16">9:16 (竖屏)</option>
@@ -45,7 +45,7 @@
 
       <div class="option-item">
         <label class="form-label">风格</label>
-        <select v-model="selectedStyle" class="select-box" :disabled="isLoading">
+        <select v-model="selectedStyle" class="select-box" :disabled="isGenerating">
           <option value="none">无 (使用提示词)</option>
           <option value="photographic">摄影风格</option>
           <option value="digital-art">数字艺术</option>
@@ -59,7 +59,7 @@
 
       <div class="option-item">
         <label class="form-label">清晰度</label>
-        <select v-model="selectedQuality" class="select-box" :disabled="isLoading">
+        <select v-model="selectedQuality" class="select-box" :disabled="isGenerating">
           <option value="standard">标准 (1024px)</option>
           <option value="high">高清 (1536px)</option>
           <option value="ultra">超清 (2048px)</option>
@@ -68,7 +68,7 @@
 
       <div class="option-item">
         <label class="form-label">生成数量</label>
-        <select v-model="count" class="select-box" :disabled="isLoading">
+        <select v-model="count" class="select-box" :disabled="isGenerating">
           <option :value="1">1 张</option>
           <option :value="2">2 张</option>
           <option :value="3">3 张</option>
@@ -77,97 +77,85 @@
       </div>
     </div>
 
-    <div class="advanced-options" v-if="showAdvanced">
-      <div class="option-item">
-        <label class="form-label">随机种子 (可选)</label>
-        <input
-          type="number"
-          v-model="seed"
-          class="select-box"
-          placeholder="留空使用随机值"
-          :disabled="isLoading"
-          min="0"
-        />
-      </div>
-      
-      <div class="option-item">
-        <label class="form-label">模型</label>
-        <select v-model="selectedModel" class="select-box" :disabled="isLoading">
-          <option value="flux">Flux (推荐)</option>
-          <option value="turbo">Turbo (快速)</option>
-        </select>
-      </div>
-
-      <div class="option-item checkbox-item">
-        <label class="checkbox-label">
-          <input
-            type="checkbox"
-            v-model="enhancePrompt"
-            :disabled="isLoading"
-          />
-          <span class="checkbox-text">智能增强提示词</span>
-        </label>
-      </div>
-    </div>
-
     <div class="action-buttons">
-      <button class="advanced-toggle btn-secondary" @click="showAdvanced = !showAdvanced">
-        {{ showAdvanced ? '隐藏高级选项' : '显示高级选项' }}
-      </button>
       <button 
         class="generate-btn btn-primary" 
-        @click="generateImages"
-        :disabled="isLoading || !prompt.trim()"
+        @click="startGeneration"
+        :disabled="isGenerating || !prompt.trim()"
       >
-        <span v-if="isLoading" class="loading-text">
+        <span v-if="isGenerating" class="loading-text">
           <span class="spinner"></span>
-          生成中... ({{ currentProgress }}/{{ count }})
+          生成中... ({{ completedCount }}/{{ totalToGenerate }})
         </span>
         <span v-else>🎨 生成图片</span>
       </button>
     </div>
 
-    <div class="loading-progress" v-if="isLoading">
+    <div class="loading-progress" v-if="isGenerating">
       <div class="progress-bar">
         <div 
           class="progress-fill" 
-          :style="{ width: (currentProgress / count * 100) + '%' }"
+          :style="{ width: (completedCount / totalToGenerate * 100) + '%' }"
         ></div>
       </div>
-      <p class="progress-text">正在生成图片，请稍候...</p>
+      <p class="progress-text">正在生成图片，请稍候... (单张图片最多等待 45 秒)</p>
     </div>
 
     <div class="results-grid" v-if="generatedImages.length > 0">
-      <h3 class="results-title">生成结果</h3>
+      <h3 class="results-title">生成结果 ({{ generatedImages.length }} 张)</h3>
       <div class="images-grid">
         <div 
           v-for="(image, index) in generatedImages" 
-          :key="index"
+          :key="image.id"
           class="image-card glass-card"
         >
-          <img 
-            :src="image.url" 
-            :alt="'Generated image ' + (index + 1)"
-            class="generated-image"
-            loading="lazy"
-          />
-          <div class="image-overlay">
-            <div class="image-actions">
-              <button class="action-btn" @click="previewImage(image)" title="预览">
-                👁️ 预览
-              </button>
-              <button class="action-btn" @click="downloadImage(image)" title="下载">
-                💾 下载
-              </button>
-              <button 
-                class="action-btn" 
-                @click="regenerateSingle(image.prompt, image.options)"
-                title="重新生成"
-                :disabled="isLoading"
-              >
-                🔄 重生成
-              </button>
-            </div>
+          <div class="image-wrapper" :class="{ 'has-error': image.status === 'error' }">
+            <template v-if="image.status === 'loading'">
+              <div class="image-loading">
+                <span class="spinner large"></span>
+                <p class="loading-text">正在生成图片...</p>
+                <p class="loading-hint">Pollinations.ai 正在处理中</p>
+              </div>
+            </template>
+            
+            <template v-else-if="image.status === 'error'">
+              <div class="image-error">
+                <div class="error-icon">⚠️</div>
+                <p class="error-title">图片生成失败</p>
+                <p class="error-detail">{{ image.errorMessage || '网络错误或API响应超时' }}</p>
+                <div class="error-actions">
+                  <button class="retry-btn" @click="retryImage(index)">
+                    🔄 重试
+                  </button>
+                  <button class="copy-url-btn" @click="copyImageUrl(image)" title="复制链接">
+                    📋 复制链接
+                  </button>
+                </div>
+              </div>
+            </template>
+            
+            <template v-else>
+              <img 
+                :src="image.url" 
+                :alt="image.prompt"
+                class="generated-image"
+                @load="onImageLoaded(index)"
+                @error="onImageError(index)"
+              />
+              <div class="image-overlay">
+                <div class="image-actions">
+                  <button class="action-btn" @click="openInNewTab(image)" title="新标签页打开">
+                    🔗 打开
+                  </button>
+                  <button class="action-btn" @click="downloadImage(image)" title="下载">
+                    💾 下载
+                  </button>
+                  <button class="action-btn" @click="regenerateSingle(image)" title="重新生成">
+                    🔄 重生成
+                  </button>
+                </div>
+              </div>
+            </template>
           </div>
         </div>
       </div>
@@ -176,7 +164,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref } from 'vue'
 
 const emit = defineEmits(['generated'])
 
@@ -185,12 +173,10 @@ const selectedRatio = ref('1:1')
 const selectedStyle = ref('none')
 const selectedQuality = ref('standard')
 const count = ref(1)
-const seed = ref('')
-const selectedModel = ref('flux')
-const enhancePrompt = ref(false)
-const showAdvanced = ref(false)
-const isLoading = ref(false)
-const currentProgress = ref(0)
+
+const isGenerating = ref(false)
+const completedCount = ref(0)
+const totalToGenerate = ref(0)
 const generatedImages = ref([])
 const showError = ref(false)
 const errorMessage = ref('')
@@ -213,12 +199,10 @@ const stylePrompts = {
   'oil-painting': ', 油画风格, 笔触, 绘画, 艺术, 古典, 博物馆级'
 }
 
-const ratioSizes = {
-  '1:1': { standard: 1024, high: 1536, ultra: 2048, multiplier: 1 },
-  '16:9': { standard: 1024, high: 1536, ultra: 2048, multiplier: 9/16 },
-  '9:16': { standard: 1024, high: 1536, ultra: 2048, multiplier: 16/9 },
-  '4:3': { standard: 1024, high: 1536, ultra: 2048, multiplier: 3/4 },
-  '3:4': { standard: 1024, high: 1536, ultra: 2048, multiplier: 4/3 }
+const qualitySizes = {
+  'standard': 1024,
+  'high': 1536,
+  'ultra': 2048
 }
 
 const useExample = (example) => {
@@ -226,17 +210,18 @@ const useExample = (example) => {
 }
 
 const calculateDimensions = () => {
-  const baseSize = ratioSizes.value[selectedRatio.value][selectedQuality.value]
+  const baseSize = qualitySizes[selectedQuality.value]
   const ratio = selectedRatio.value.split(':').map(Number)
+  const [w, h] = ratio
   
-  if (ratio[0] >= ratio[1]) {
+  if (w >= h) {
     return {
       width: baseSize,
-      height: Math.round(baseSize * ratio[1] / ratio[0])
+      height: Math.round(baseSize * h / w)
     }
   } else {
     return {
-      width: Math.round(baseSize * ratio[0] / ratio[1]),
+      width: Math.round(baseSize * w / h),
       height: baseSize
     }
   }
@@ -244,11 +229,9 @@ const calculateDimensions = () => {
 
 const buildFullPrompt = () => {
   let fullPrompt = prompt.value.trim()
-  
   if (selectedStyle.value !== 'none' && stylePrompts[selectedStyle.value]) {
     fullPrompt += stylePrompts[selectedStyle.value]
   }
-  
   return fullPrompt
 }
 
@@ -261,18 +244,9 @@ const generateImageUrl = (options = {}) => {
   const params = new URLSearchParams()
   params.append('width', width)
   params.append('height', height)
-  params.append('model', options.model || selectedModel.value)
+  params.append('model', 'turbo')
   params.append('nologo', 'true')
-  
-  if (options.seed !== undefined && options.seed !== '') {
-    params.append('seed', options.seed)
-  } else if (seed.value) {
-    params.append('seed', seed.value)
-  }
-  
-  if (enhancePrompt.value || options.enhance) {
-    params.append('enhance', 'true')
-  }
+  params.append('seed', options.seed || Date.now())
   
   const queryString = params.toString()
   if (queryString) {
@@ -282,17 +256,69 @@ const generateImageUrl = (options = {}) => {
   return url
 }
 
-const checkImageLoaded = (url) => {
+const waitForImage = async (url, options = {}) => {
+  const maxWaitTime = options.maxWaitTime || 45000
+  const checkInterval = options.checkInterval || 2000
+  const startTime = Date.now()
+  
   return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.crossOrigin = 'anonymous'
-    img.onload = () => resolve(true)
-    img.onerror = () => reject(new Error('图片加载失败'))
-    img.src = url
+    const checkImage = () => {
+      const elapsed = Date.now() - startTime
+      
+      if (elapsed > maxWaitTime) {
+        reject(new Error('生成超时'))
+        return
+      }
+      
+      const img = new Image()
+      
+      img.onload = () => {
+        resolve(true)
+      }
+      
+      img.onerror = () => {
+        if (Date.now() - startTime < maxWaitTime) {
+          setTimeout(checkImage, checkInterval)
+        } else {
+          reject(new Error('图片加载失败'))
+        }
+      }
+      
+      const cacheBuster = `&_t=${Date.now()}`
+      const separator = url.includes('?') ? '&' : '?'
+      img.src = url + separator + cacheBuster.substring(1)
+    }
+    
+    checkImage()
   })
 }
 
-const generateImages = async () => {
+const createImageData = (options = {}) => {
+  const imageSeed = options.seed || Math.floor(Math.random() * 1000000)
+  const imageUrl = generateImageUrl({
+    seed: imageSeed,
+    prompt: options.prompt,
+    dimensions: options.dimensions
+  })
+  
+  return {
+    id: Date.now() + '-' + Math.random().toString(36).substr(2, 9),
+    url: imageUrl,
+    prompt: options.prompt || prompt.value,
+    status: 'loading',
+    errorMessage: null,
+    seed: imageSeed,
+    options: {
+      ratio: selectedRatio.value,
+      style: selectedStyle.value,
+      quality: selectedQuality.value
+    },
+    retryCount: 0,
+    timestamp: Date.now()
+  }
+}
+
+const startGeneration = async () => {
   if (!prompt.value.trim()) {
     showError.value = true
     errorMessage.value = '请输入提示词'
@@ -300,108 +326,180 @@ const generateImages = async () => {
   }
   
   showError.value = false
-  isLoading.value = true
-  currentProgress.value = 0
+  isGenerating.value = true
+  completedCount.value = 0
+  totalToGenerate.value = count.value
   generatedImages.value = []
   
-  const fullPrompt = buildFullPrompt()
   const dimensions = calculateDimensions()
+  const fullPrompt = buildFullPrompt()
+  
   const newImages = []
   
-  try {
-    for (let i = 0; i < count.value; i++) {
-      const imageSeed = seed.value || Math.floor(Math.random() * 1000000)
-      const options = {
-        seed: imageSeed,
-        prompt: fullPrompt,
-        dimensions: dimensions,
-        model: selectedModel.value,
-        enhance: enhancePrompt.value
-      }
-      
-      const imageUrl = generateImageUrl(options)
-      
-      try {
-        await checkImageLoaded(imageUrl)
-        
-        const imageData = {
-          url: imageUrl,
-          prompt: prompt.value,
-          options: {
-            ...options,
-            style: selectedStyle.value,
-            quality: selectedQuality.value,
-            ratio: selectedRatio.value
-          },
-          timestamp: Date.now(),
-          seed: imageSeed
-        }
-        
-        newImages.push(imageData)
-        generatedImages.value = [...newImages]
-        currentProgress.value = i + 1
-        
-        emit('generated', imageData)
-      } catch (error) {
-        console.error(`第 ${i + 1} 张图片生成失败:`, error)
-        errorMessage.value = `第 ${i + 1} 张图片生成失败，请重试`
-        showError.value = true
-      }
-      
-      if (i < count.value - 1) {
-        await new Promise(resolve => setTimeout(resolve, 500))
-      }
-    }
-  } catch (error) {
-    console.error('生成图片时出错:', error)
-    errorMessage.value = '生成图片失败: ' + (error.message || '未知错误')
-    showError.value = true
-  } finally {
-    isLoading.value = false
-  }
-}
-
-const regenerateSingle = async (originalPrompt, originalOptions) => {
-  const newSeed = Math.floor(Math.random() * 1000000)
-  
-  try {
-    const imageUrl = generateImageUrl({
-      seed: newSeed,
-      prompt: originalPrompt + (stylePrompts[originalOptions.style] || ''),
-      dimensions: originalOptions.dimensions || calculateDimensions(),
-      model: originalOptions.model || selectedModel.value,
-      enhance: originalOptions.enhance || enhancePrompt.value
+  for (let i = 0; i < count.value; i++) {
+    const imageData = createImageData({
+      prompt: fullPrompt,
+      dimensions: dimensions
     })
     
-    await checkImageLoaded(imageUrl)
+    newImages.push(imageData)
+    generatedImages.value = [...newImages]
     
-    const imageData = {
-      url: imageUrl,
-      prompt: originalPrompt,
-      options: {
-        ...originalOptions,
-        seed: newSeed
-      },
-      timestamp: Date.now(),
-      seed: newSeed
+    try {
+      console.log(`正在生成第 ${i + 1}/${count.value} 张图片...`)
+      console.log('URL:', imageData.url)
+      
+      await waitForImage(imageData.url, { maxWaitTime: 45000 })
+      
+      imageData.status = 'success'
+      completedCount.value = i + 1
+      emit('generated', { ...imageData })
+      
+    } catch (error) {
+      console.error(`第 ${i + 1} 张图片生成失败:`, error.message)
+      imageData.status = 'error'
+      imageData.errorMessage = error.message === '生成超时' 
+        ? 'API响应超时，请稍后重试' 
+        : error.message || '生成失败'
+      completedCount.value = i + 1
     }
     
-    generatedImages.value.push(imageData)
-    emit('generated', imageData)
+    generatedImages.value = [...newImages]
+    
+    if (i < count.value - 1) {
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+  }
+  
+  isGenerating.value = false
+}
+
+const retryImage = async (index) => {
+  const image = generatedImages.value[index]
+  if (!image) return
+  
+  image.status = 'loading'
+  image.errorMessage = null
+  image.retryCount = (image.retryCount || 0) + 1
+  
+  generatedImages.value = [...generatedImages.value]
+  
+  try {
+    const newSeed = Math.floor(Math.random() * 1000000)
+    const newUrl = generateImageUrl({
+      seed: newSeed,
+      prompt: image.prompt + (stylePrompts[image.options?.style] || ''),
+      dimensions: calculateDimensions()
+    })
+    
+    image.url = newUrl
+    image.seed = newSeed
+    generatedImages.value = [...generatedImages.value]
+    
+    await waitForImage(newUrl, { maxWaitTime: 45000 })
+    
+    image.status = 'success'
+    emit('generated', { ...image })
+    
+  } catch (error) {
+    console.error('重试失败:', error)
+    image.status = 'error'
+    image.errorMessage = error.message === '生成超时' 
+      ? '重试超时，请检查网络后再试' 
+      : error.message || '重试失败'
+  }
+  
+  generatedImages.value = [...generatedImages.value]
+}
+
+const regenerateSingle = async (image) => {
+  const newSeed = Math.floor(Math.random() * 1000000)
+  const newUrl = generateImageUrl({
+    seed: newSeed,
+    prompt: image.prompt + (stylePrompts[image.options?.style] || ''),
+    dimensions: calculateDimensions()
+  })
+  
+  const newImageData = {
+    id: Date.now() + '-' + Math.random().toString(36).substr(2, 9),
+    url: newUrl,
+    prompt: image.prompt,
+    status: 'loading',
+    errorMessage: null,
+    seed: newSeed,
+    options: image.options,
+    retryCount: 0,
+    timestamp: Date.now()
+  }
+  
+  generatedImages.value.push(newImageData)
+  
+  try {
+    await waitForImage(newUrl, { maxWaitTime: 45000 })
+    newImageData.status = 'success'
+    emit('generated', { ...newImageData })
   } catch (error) {
     console.error('重新生成失败:', error)
-    errorMessage.value = '重新生成失败，请重试'
-    showError.value = true
+    newImageData.status = 'error'
+    newImageData.errorMessage = error.message === '生成超时' 
+      ? '生成超时，请稍后重试' 
+      : error.message || '生成失败'
+  }
+  
+  generatedImages.value = [...generatedImages.value]
+}
+
+const onImageLoaded = (index) => {
+  const image = generatedImages.value[index]
+  if (image && image.status !== 'success') {
+    image.status = 'success'
+    generatedImages.value = [...generatedImages.value]
   }
 }
 
-const previewImage = (image) => {
-  console.log('预览图片:', image)
+const onImageError = (index) => {
+  const image = generatedImages.value[index]
+  if (image && image.status === 'loading') {
+    image.status = 'error'
+    image.errorMessage = '图片加载失败'
+    generatedImages.value = [...generatedImages.value]
+  }
+}
+
+const copyImageUrl = (image) => {
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(image.url).then(() => {
+      showError.value = true
+      errorMessage.value = '链接已复制到剪贴板'
+      setTimeout(() => {
+        showError.value = false
+      }, 2000)
+    })
+  } else {
+    const textarea = document.createElement('textarea')
+    textarea.value = image.url
+    document.body.appendChild(textarea)
+    textarea.select()
+    document.execCommand('copy')
+    document.body.removeChild(textarea)
+  }
+}
+
+const openInNewTab = (image) => {
+  window.open(image.url, '_blank')
 }
 
 const downloadImage = async (image) => {
   try {
-    const response = await fetch(image.url)
+    const response = await fetch(image.url, {
+      mode: 'cors',
+      credentials: 'omit'
+    })
+    
+    if (!response.ok) {
+      throw new Error('下载失败')
+    }
+    
     const blob = await response.blob()
     const url = URL.createObjectURL(blob)
     
@@ -412,12 +510,15 @@ const downloadImage = async (image) => {
     a.click()
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
+    
   } catch (error) {
     console.error('下载失败:', error)
-    errorMessage.value = '下载失败，请重试或右键保存图片'
     showError.value = true
-    
-    window.open(image.url, '_blank')
+    errorMessage.value = '直接下载失败，正在新标签页打开图片...'
+    setTimeout(() => {
+      window.open(image.url, '_blank')
+      showError.value = false
+    }, 1000)
   }
 }
 </script>
@@ -491,47 +592,12 @@ const downloadImage = async (image) => {
   gap: 8px;
 }
 
-.advanced-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 20px;
-  padding: 20px;
-  background: rgba(255, 255, 255, 0.02);
-  border-radius: 12px;
-  margin-bottom: 24px;
-  border: 1px solid rgba(255, 255, 255, 0.05);
-}
-
-.checkbox-item {
-  justify-content: center;
-}
-
-.checkbox-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  font-size: 14px;
-  color: #cbd5e1;
-}
-
-.checkbox-label input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  cursor: pointer;
-  accent-color: #6366f1;
-}
-
 .action-buttons {
   display: flex;
-  justify-content: space-between;
+  justify-content: center;
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
-}
-
-.advanced-toggle {
-  font-size: 14px;
 }
 
 .generate-btn {
@@ -554,6 +620,12 @@ const downloadImage = async (image) => {
   border-top-color: white;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
+}
+
+.spinner.large {
+  width: 40px;
+  height: 40px;
+  border-width: 3px;
 }
 
 @keyframes spin {
@@ -604,7 +676,7 @@ const downloadImage = async (image) => {
 
 .images-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 20px;
 }
 
@@ -612,8 +684,108 @@ const downloadImage = async (image) => {
   position: relative;
   overflow: hidden;
   border-radius: 12px;
-  aspect-ratio: var(--card-ratio, 1/1);
+  aspect-ratio: 1 / 1;
   padding: 0;
+}
+
+.image-wrapper {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.1), rgba(139, 92, 246, 0.1));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.image-wrapper.has-error {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.1), rgba(249, 115, 22, 0.1));
+}
+
+.image-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 20px;
+  text-align: center;
+}
+
+.image-loading .loading-text {
+  font-size: 16px;
+  color: #e2e8f0;
+  font-weight: 500;
+}
+
+.image-loading .loading-hint {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.image-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  text-align: center;
+  height: 100%;
+}
+
+.error-icon {
+  font-size: 48px;
+}
+
+.error-title {
+  font-size: 16px;
+  color: #fca5a5;
+  font-weight: 600;
+  margin: 0;
+}
+
+.error-detail {
+  font-size: 13px;
+  color: #94a3b8;
+  margin: 0;
+  line-height: 1.5;
+}
+
+.error-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.retry-btn,
+.copy-url-btn {
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  border: none;
+}
+
+.retry-btn {
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  color: white;
+}
+
+.retry-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.4);
+}
+
+.copy-url-btn {
+  background: rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.copy-url-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
 }
 
 .generated-image {
@@ -630,7 +802,7 @@ const downloadImage = async (image) => {
 .image-overlay {
   position: absolute;
   inset: 0;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.8), transparent);
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.9), transparent 50%);
   opacity: 0;
   transition: opacity 0.3s ease;
   display: flex;
@@ -664,11 +836,6 @@ const downloadImage = async (image) => {
   background: rgba(255, 255, 255, 0.25);
 }
 
-.action-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 @media (max-width: 768px) {
   .generator-container {
     padding: 16px;
@@ -677,19 +844,6 @@ const downloadImage = async (image) => {
   .options-grid {
     grid-template-columns: repeat(2, 1fr);
     gap: 12px;
-  }
-  
-  .advanced-options {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  
-  .action-buttons {
-    flex-direction: column;
-  }
-  
-  .generate-btn {
-    width: 100%;
   }
   
   .images-grid {
@@ -709,6 +863,16 @@ const downloadImage = async (image) => {
   
   .images-grid {
     grid-template-columns: 1fr;
+  }
+  
+  .error-actions {
+    flex-direction: column;
+    width: 100%;
+  }
+  
+  .retry-btn,
+  .copy-url-btn {
+    width: 100%;
   }
 }
 </style>
