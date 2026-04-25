@@ -116,6 +116,13 @@
                 <p class="loading-text">正在生成图片...</p>
                 <p class="loading-hint">Pollinations.ai 正在处理中</p>
               </div>
+              <img 
+                :src="image.url" 
+                :alt="image.prompt"
+                class="generated-image hidden"
+                @load="onImageLoaded(index)"
+                @error="onImageError(index)"
+              />
             </template>
             
             <template v-else-if="image.status === 'error'">
@@ -141,14 +148,28 @@
                 class="generated-image"
                 @load="onImageLoaded(index)"
                 @error="onImageError(index)"
+                @click="previewImage(image)"
               />
               <div class="image-overlay">
+                <div class="image-actions-top">
+                  <button 
+                    class="favorite-btn" 
+                    :class="{ 'is-favorite': isFavorite(image.id) }"
+                    @click.stop="toggleFavorite(image)"
+                    :title="isFavorite(image.id) ? '取消收藏' : '收藏'"
+                  >
+                    {{ isFavorite(image.id) ? '❤️' : '🤍' }}
+                  </button>
+                </div>
                 <div class="image-actions">
-                  <button class="action-btn" @click="openInNewTab(image)" title="新标签页打开">
-                    🔗 打开
+                  <button class="action-btn" @click="previewImage(image)" title="大图预览">
+                    🔍 预览
                   </button>
                   <button class="action-btn" @click="downloadImage(image)" title="下载">
                     💾 下载
+                  </button>
+                  <button class="action-btn" @click="copyImageUrl(image)" title="复制链接">
+                    📋 复制
                   </button>
                   <button class="action-btn" @click="regenerateSingle(image)" title="重新生成">
                     🔄 重生成
@@ -160,13 +181,17 @@
         </div>
       </div>
     </div>
+    
+    <div class="toast" v-if="showToast">
+      {{ toastMessage }}
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref } from 'vue'
 
-const emit = defineEmits(['generated'])
+const emit = defineEmits(['generated', 'preview', 'favorite'])
 
 const prompt = ref('')
 const selectedRatio = ref('1:1')
@@ -180,6 +205,9 @@ const totalToGenerate = ref(0)
 const generatedImages = ref([])
 const showError = ref(false)
 const errorMessage = ref('')
+const showToast = ref(false)
+const toastMessage = ref('')
+const favorites = ref(new Set())
 
 const examplePrompts = [
   '一只可爱的猫咪在樱花树下',
@@ -256,40 +284,53 @@ const generateImageUrl = (options = {}) => {
   return url
 }
 
-const waitForImage = async (url, options = {}) => {
+const waitForImage = async (imageData, options = {}) => {
   const maxWaitTime = options.maxWaitTime || 45000
-  const checkInterval = options.checkInterval || 2000
   const startTime = Date.now()
   
   return new Promise((resolve, reject) => {
-    const checkImage = () => {
-      const elapsed = Date.now() - startTime
-      
-      if (elapsed > maxWaitTime) {
-        reject(new Error('生成超时'))
-        return
+    const img = new Image()
+    let timeoutId = null
+    
+    const cleanup = () => {
+      if (timeoutId) {
+        clearTimeout(timeoutId)
       }
-      
-      const img = new Image()
-      
-      img.onload = () => {
-        resolve(true)
-      }
-      
-      img.onerror = () => {
-        if (Date.now() - startTime < maxWaitTime) {
-          setTimeout(checkImage, checkInterval)
-        } else {
-          reject(new Error('图片加载失败'))
-        }
-      }
-      
-      const cacheBuster = `&_t=${Date.now()}`
-      const separator = url.includes('?') ? '&' : '?'
-      img.src = url + separator + cacheBuster.substring(1)
+      img.onload = null
+      img.onerror = null
     }
     
-    checkImage()
+    img.onload = () => {
+      cleanup()
+      imageData.status = 'success'
+      imageData.errorMessage = null
+      resolve(true)
+    }
+    
+    img.onerror = () => {
+      const elapsed = Date.now() - startTime
+      if (elapsed < maxWaitTime) {
+        setTimeout(() => {
+          const cacheBuster = `&_t=${Date.now()}`
+          const separator = imageData.url.includes('?') ? '&' : '?'
+          img.src = imageData.url + separator + cacheBuster.substring(1)
+        }, 2000)
+      } else {
+        cleanup()
+        imageData.status = 'error'
+        imageData.errorMessage = '图片加载超时'
+        reject(new Error('图片加载超时'))
+      }
+    }
+    
+    timeoutId = setTimeout(() => {
+      cleanup()
+      imageData.status = 'error'
+      imageData.errorMessage = '生成超时'
+      reject(new Error('生成超时'))
+    }, maxWaitTime)
+    
+    img.src = imageData.url
   })
 }
 
@@ -316,6 +357,14 @@ const createImageData = (options = {}) => {
     retryCount: 0,
     timestamp: Date.now()
   }
+}
+
+const showToastMessage = (message) => {
+  toastMessage.value = message
+  showToast.value = true
+  setTimeout(() => {
+    showToast.value = false
+  }, 2000)
 }
 
 const startGeneration = async () => {
@@ -349,18 +398,13 @@ const startGeneration = async () => {
       console.log(`正在生成第 ${i + 1}/${count.value} 张图片...`)
       console.log('URL:', imageData.url)
       
-      await waitForImage(imageData.url, { maxWaitTime: 45000 })
+      await waitForImage(imageData, { maxWaitTime: 45000 })
       
-      imageData.status = 'success'
       completedCount.value = i + 1
       emit('generated', { ...imageData })
       
     } catch (error) {
       console.error(`第 ${i + 1} 张图片生成失败:`, error.message)
-      imageData.status = 'error'
-      imageData.errorMessage = error.message === '生成超时' 
-        ? 'API响应超时，请稍后重试' 
-        : error.message || '生成失败'
       completedCount.value = i + 1
     }
     
@@ -396,17 +440,12 @@ const retryImage = async (index) => {
     image.seed = newSeed
     generatedImages.value = [...generatedImages.value]
     
-    await waitForImage(newUrl, { maxWaitTime: 45000 })
+    await waitForImage(image, { maxWaitTime: 45000 })
     
-    image.status = 'success'
     emit('generated', { ...image })
     
   } catch (error) {
     console.error('重试失败:', error)
-    image.status = 'error'
-    image.errorMessage = error.message === '生成超时' 
-      ? '重试超时，请检查网络后再试' 
-      : error.message || '重试失败'
   }
   
   generatedImages.value = [...generatedImages.value]
@@ -433,17 +472,13 @@ const regenerateSingle = async (image) => {
   }
   
   generatedImages.value.push(newImageData)
+  generatedImages.value = [...generatedImages.value]
   
   try {
-    await waitForImage(newUrl, { maxWaitTime: 45000 })
-    newImageData.status = 'success'
+    await waitForImage(newImageData, { maxWaitTime: 45000 })
     emit('generated', { ...newImageData })
   } catch (error) {
     console.error('重新生成失败:', error)
-    newImageData.status = 'error'
-    newImageData.errorMessage = error.message === '生成超时' 
-      ? '生成超时，请稍后重试' 
-      : error.message || '生成失败'
   }
   
   generatedImages.value = [...generatedImages.value]
@@ -453,35 +488,56 @@ const onImageLoaded = (index) => {
   const image = generatedImages.value[index]
   if (image && image.status !== 'success') {
     image.status = 'success'
+    image.errorMessage = null
     generatedImages.value = [...generatedImages.value]
   }
 }
 
 const onImageError = (index) => {
   const image = generatedImages.value[index]
-  if (image && image.status === 'loading') {
+  if (image && image.status !== 'error') {
     image.status = 'error'
-    image.errorMessage = '图片加载失败'
+    image.errorMessage = image.errorMessage || '图片加载失败'
     generatedImages.value = [...generatedImages.value]
   }
 }
 
-const copyImageUrl = (image) => {
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(image.url).then(() => {
-      showError.value = true
-      errorMessage.value = '链接已复制到剪贴板'
-      setTimeout(() => {
-        showError.value = false
-      }, 2000)
-    })
+const previewImage = (image) => {
+  emit('preview', image)
+}
+
+const isFavorite = (imageId) => {
+  return favorites.value.has(imageId)
+}
+
+const toggleFavorite = (image) => {
+  if (favorites.value.has(image.id)) {
+    favorites.value.delete(image.id)
+    showToastMessage('已取消收藏')
   } else {
-    const textarea = document.createElement('textarea')
-    textarea.value = image.url
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
+    favorites.value.add(image.id)
+    showToastMessage('已添加到收藏')
+  }
+  emit('favorite', { image, isFavorite: favorites.value.has(image.id) })
+}
+
+const copyImageUrl = async (image) => {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(image.url)
+      showToastMessage('链接已复制到剪贴板')
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = image.url
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      document.body.removeChild(textarea)
+      showToastMessage('链接已复制到剪贴板')
+    }
+  } catch (error) {
+    console.error('复制失败:', error)
+    showToastMessage('复制失败，请手动复制')
   }
 }
 
@@ -511,13 +567,12 @@ const downloadImage = async (image) => {
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
     
+    showToastMessage('下载已开始')
   } catch (error) {
     console.error('下载失败:', error)
-    showError.value = true
-    errorMessage.value = '直接下载失败，正在新标签页打开图片...'
+    showToastMessage('直接下载失败，正在新标签页打开...')
     setTimeout(() => {
       window.open(image.url, '_blank')
-      showError.value = false
     }, 1000)
   }
 }
@@ -834,6 +889,74 @@ const downloadImage = async (image) => {
 
 .action-btn:hover {
   background: rgba(255, 255, 255, 0.25);
+}
+
+.generated-image.hidden {
+  display: none;
+}
+
+.generated-image {
+  cursor: pointer;
+}
+
+.image-actions-top {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  gap: 8px;
+}
+
+.favorite-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.5);
+  border: none;
+  color: white;
+  font-size: 18px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.3s ease;
+  backdrop-filter: blur(4px);
+}
+
+.favorite-btn:hover {
+  background: rgba(0, 0, 0, 0.7);
+  transform: scale(1.1);
+}
+
+.favorite-btn.is-favorite {
+  background: rgba(239, 68, 68, 0.3);
+}
+
+.toast {
+  position: fixed;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(99, 102, 241, 0.95);
+  color: white;
+  padding: 12px 24px;
+  border-radius: 8px;
+  font-size: 14px;
+  animation: slideUp 0.3s ease;
+  z-index: 1000;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 20px rgba(99, 102, 241, 0.4);
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
 }
 
 @media (max-width: 768px) {
