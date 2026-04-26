@@ -9,12 +9,18 @@
     </header>
 
     <main class="main-content">
-      <ImageGenerator @generated="onImageGenerated" />
+      <ImageGenerator 
+        @generated="onImageGenerated" 
+        @preview="openPreview"
+        @favorite="onFavorite"
+      />
       <HistoryGallery 
         v-if="history.length > 0" 
         :history="history"
         @delete="deleteHistory"
         @regenerate="regenerateImage"
+        @preview="openPreview"
+        @favorite="onFavorite"
       />
     </main>
 
@@ -34,6 +40,7 @@ import ImagePreview from './components/ImagePreview.vue'
 
 const history = ref([])
 const previewImage = ref(null)
+const favorites = ref(new Set())
 
 const onImageGenerated = (imageData) => {
   history.value.unshift(imageData)
@@ -42,6 +49,10 @@ const onImageGenerated = (imageData) => {
 
 const saveHistory = () => {
   localStorage.setItem('imageHistory', JSON.stringify(history.value.slice(0, 50)))
+}
+
+const saveFavorites = () => {
+  localStorage.setItem('imageFavorites', JSON.stringify(Array.from(favorites.value)))
 }
 
 const loadHistory = () => {
@@ -55,7 +66,24 @@ const loadHistory = () => {
   }
 }
 
+const loadFavorites = () => {
+  const saved = localStorage.getItem('imageFavorites')
+  if (saved) {
+    try {
+      const favArray = JSON.parse(saved)
+      favorites.value = new Set(favArray)
+    } catch (e) {
+      favorites.value = new Set()
+    }
+  }
+}
+
 const deleteHistory = (index) => {
+  const deletedItem = history.value[index]
+  if (deletedItem && deletedItem.id) {
+    favorites.value.delete(deletedItem.id)
+    saveFavorites()
+  }
   history.value.splice(index, 1)
   saveHistory()
 }
@@ -64,12 +92,26 @@ const regenerateImage = (item) => {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
+const openPreview = (image) => {
+  previewImage.value = image
+}
+
 const closePreview = () => {
   previewImage.value = null
 }
 
+const onFavorite = ({ image, isFavorite }) => {
+  if (isFavorite) {
+    favorites.value.add(image.id)
+  } else {
+    favorites.value.delete(image.id)
+  }
+  saveFavorites()
+}
+
 onMounted(() => {
   loadHistory()
+  loadFavorites()
 })
 </script>
 

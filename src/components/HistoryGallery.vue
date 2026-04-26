@@ -13,19 +13,37 @@
     <div class="history-grid">
       <div 
         v-for="(item, index) in history" 
-        :key="item.timestamp + '-' + index"
+        :key="item.id || (item.timestamp + '-' + index)"
         class="history-item glass-card"
       >
-        <div class="history-image" @click="previewItem(item)">
-          <img 
-            :src="item.url" 
-            :alt="item.prompt"
-            class="thumbnail"
-            loading="lazy"
-          />
-          <div class="image-overlay">
-            <span class="preview-hint">点击预览</span>
+        <div class="history-image-wrapper">
+          <div class="history-image" @click="previewItem(item)">
+            <div class="image-loading-small" v-if="!item.loaded && !item.loadError">
+              <span class="spinner"></span>
+            </div>
+            <div class="image-error-small" v-else-if="item.loadError">
+              <span>📷</span>
+            </div>
+            <img 
+              :src="item.blobUrl || getProxyUrl(item.url)" 
+              :alt="item.prompt"
+              class="thumbnail"
+              :class="{ 'loaded': item.loaded }"
+              @load="onImageLoaded(item)"
+              @error="onImageError(item, index)"
+            />
+            <div class="image-overlay">
+              <span class="preview-hint">点击预览</span>
+            </div>
           </div>
+          <button 
+            class="favorite-btn" 
+            :class="{ 'is-favorite': isFavorite(item.id) }"
+            @click.stop="toggleFavorite(item)"
+            :title="isFavorite(item.id) ? '取消收藏' : '收藏'"
+          >
+            {{ isFavorite(item.id) ? '❤️' : '🤍' }}
+          </button>
         </div>
         
         <div class="history-info">
@@ -38,8 +56,14 @@
         </div>
         
         <div class="history-actions">
+          <button class="action-btn" @click="previewItem(item)" title="预览">
+            🔍 预览
+          </button>
           <button class="action-btn" @click="downloadItem(item)" title="下载">
             💾 下载
+          </button>
+          <button class="action-btn" @click="copyItemUrl(item)" title="复制链接">
+            📋 复制
           </button>
           <button class="action-btn" @click="$emit('regenerate', item)" title="重新生成">
             🔄 重生成
@@ -60,11 +84,15 @@
         </div>
       </div>
     </div>
+    
+    <div class="toast" v-if="showToast">
+      {{ toastMessage }}
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 const props = defineProps({
   history: {
@@ -73,9 +101,77 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['delete', 'regenerate', 'preview'])
+const emit = defineEmits(['delete', 'regenerate', 'preview', 'favorite'])
 
 const showClearConfirm = ref(false)
+const showToast = ref(false)
+const toastMessage = ref('')
+const favorites = ref(new Set())
+const loadingThumbnails = ref(new Set())
+
+const getProxyUrl = (originalUrl) => {
+  try {
+    const encoded = btoa(unescape(encodeURIComponent(originalUrl)))
+    return `/api/fetch-image?b64=${encoded}`
+  } catch (e) {
+    return originalUrl
+  }
+}
+
+const fetchThumbnail = async (item) => {
+  if (item.blobUrl) return
+  
+  const id = item.id || item.timestamp
+  if (loadingThumbnails.value.has(id)) return
+  
+  loadingThumbnails.value.add(id)
+  
+  try {
+    const proxyUrl = getProxyUrl(item.url)
+    console.log(`[HistoryGallery] 加载缩略图: ${proxyUrl.substring(0, 60)}...`)
+    
+    const response = await fetch(proxyUrl, {
+      method: 'GET',
+      credentials: 'same-origin'
+    })
+    
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    
+    const contentType = response.headers.get('Content-Type') || ''
+    if (!contentType.startsWith('image/') && !contentType.startsWith('application/octet-stream')) {
+      throw new Error(`无效的 Content-Type: ${contentType}`)
+    }
+    
+    const blob = await response.blob()
+    if (blob.size < 100) {
+      throw new Error('图片数据过小')
+    }
+    
+    item.blobUrl = URL.createObjectURL(blob)
+    item.loaded = true
+    console.log(`[HistoryGallery] 缩略图加载成功: ${item.blobUrl.substring(0, 40)}...`)
+    
+  } catch (error) {
+    console.warn(`[HistoryGallery] 缩略图加载失败:`, error.message)
+    item.loadError = true
+  } finally {
+    loadingThumbnails.value.delete(id)
+  }
+}
+
+watch(
+  () => props.history,
+  (newHistory) => {
+    newHistory.forEach(item => {
+      if (!item.blobUrl && !item.loadError && !item.loading) {
+        fetchThumbnail(item)
+      }
+    })
+  },
+  { immediate: true, deep: true }
+)
 
 const styleNames = {
   'none': '无',
@@ -106,26 +202,92 @@ const formatTime = (timestamp) => {
 }
 
 const previewItem = (item) => {
-  emit('preview', item)
+  emit('preview', { ...item, proxyUrl: getProxyUrl(item.url) })
 }
 
 const downloadItem = async (item) => {
   try {
-    const response = await fetch(item.url)
+    showToastMessage('正在准备下载...')
+    
+    const response = await fetch(getProxyUrl(item.url), {
+      method: 'GET',
+      credentials: 'same-origin'
+    })
+    
+    if (!response.ok) {
+      throw new Error(`下载失败: ${response.status}`)
+    }
+    
     const blob = await response.blob()
-    const url = URL.createObjectURL(blob)
+    const blobUrl = URL.createObjectURL(blob)
     
     const a = document.createElement('a')
-    a.href = url
+    a.href = blobUrl
     a.download = `ai-generated-${item.timestamp}.jpg`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+    URL.revokeObjectURL(blobUrl)
+    
+    showToastMessage('下载已开始')
   } catch (error) {
     console.error('下载失败:', error)
-    window.open(item.url, '_blank')
+    showToastMessage('下载中...')
+    setTimeout(() => {
+      window.open(item.url, '_blank')
+    }, 500)
   }
+}
+
+const showToastMessage = (message) => {
+  toastMessage.value = message
+  showToast.value = true
+  setTimeout(() => {
+    showToast.value = false
+  }, 2000)
+}
+
+const isFavorite = (imageId) => {
+  return favorites.value.has(imageId)
+}
+
+const toggleFavorite = (item) => {
+  if (favorites.value.has(item.id)) {
+    favorites.value.delete(item.id)
+    showToastMessage('已取消收藏')
+  } else {
+    favorites.value.add(item.id)
+    showToastMessage('已添加到收藏')
+  }
+  emit('favorite', { image: item, isFavorite: favorites.value.has(item.id) })
+}
+
+const copyItemUrl = async (item) => {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(item.url)
+      showToastMessage('链接已复制到剪贴板')
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = item.url
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      document.body.removeChild(textarea)
+      showToastMessage('链接已复制到剪贴板')
+    }
+  } catch (error) {
+    console.error('复制失败:', error)
+    showToastMessage('复制失败，请手动复制')
+  }
+}
+
+const onImageLoaded = (item) => {
+  item.loaded = true
+}
+
+const onImageError = (item, index) => {
+  console.warn(`历史图片加载失败: ${item.url}`)
 }
 
 const clearAll = () => {
@@ -192,6 +354,10 @@ const clearAll = () => {
   transform: translateX(4px);
 }
 
+.history-image-wrapper {
+  position: relative;
+}
+
 .history-image {
   position: relative;
   width: 120px;
@@ -200,6 +366,50 @@ const clearAll = () => {
   border-radius: 12px;
   overflow: hidden;
   cursor: pointer;
+  background: rgba(99, 102, 241, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.image-loading-small {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1;
+}
+
+.image-error-small {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.image-error-small span {
+  font-size: 32px;
+  opacity: 0.5;
+}
+
+.spinner {
+  display: inline-block;
+  width: 24px;
+  height: 24px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #6366f1;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .thumbnail {
@@ -207,6 +417,11 @@ const clearAll = () => {
   height: 100%;
   object-fit: cover;
   transition: transform 0.3s ease;
+  opacity: 0;
+}
+
+.thumbnail.loaded {
+  opacity: 1;
 }
 
 .history-image:hover .thumbnail {
@@ -232,6 +447,35 @@ const clearAll = () => {
   color: white;
   font-size: 13px;
   font-weight: 500;
+}
+
+.favorite-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.5);
+  border: none;
+  color: white;
+  font-size: 16px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.3s ease;
+  backdrop-filter: blur(4px);
+  z-index: 10;
+}
+
+.favorite-btn:hover {
+  background: rgba(0, 0, 0, 0.7);
+  transform: scale(1.1);
+}
+
+.favorite-btn.is-favorite {
+  background: rgba(239, 68, 68, 0.4);
 }
 
 .history-info {
@@ -336,6 +580,33 @@ const clearAll = () => {
 
 .confirm-btn:hover {
   background: rgba(239, 68, 68, 1);
+}
+
+.toast {
+  position: fixed;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(99, 102, 241, 0.95);
+  color: white;
+  padding: 12px 24px;
+  border-radius: 8px;
+  font-size: 14px;
+  animation: slideUp 0.3s ease;
+  z-index: 2000;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 20px rgba(99, 102, 241, 0.4);
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
 }
 
 @media (max-width: 768px) {

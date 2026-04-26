@@ -8,7 +8,7 @@
       <div class="preview-content">
         <div class="image-wrapper">
           <img 
-            :src="image.url" 
+            :src="image.blobUrl || getImageSrc(image)" 
             :alt="image.prompt"
             class="preview-image"
           />
@@ -83,6 +83,25 @@ const props = defineProps({
 const showToast = ref(false)
 const toastMessage = ref('')
 
+const getProxyUrl = (originalUrl) => {
+  try {
+    const encoded = btoa(unescape(encodeURIComponent(originalUrl)))
+    return `/api/fetch-image?b64=${encoded}`
+  } catch (e) {
+    return originalUrl
+  }
+}
+
+const getImageSrc = (image) => {
+  if (image.proxyUrl) {
+    return image.proxyUrl
+  }
+  if (image.url) {
+    return getProxyUrl(image.url)
+  }
+  return ''
+}
+
 const styleNames = {
   'none': '无',
   'photographic': '摄影风格',
@@ -119,23 +138,36 @@ const showToastMessage = (message) => {
 
 const downloadImage = async () => {
   try {
-    const response = await fetch(props.image.url)
+    showToastMessage('正在准备下载...')
+    
+    const proxyUrl = getImageSrc(props.image)
+    const response = await fetch(proxyUrl, {
+      method: 'GET',
+      credentials: 'same-origin'
+    })
+    
+    if (!response.ok) {
+      throw new Error(`下载失败: ${response.status}`)
+    }
+    
     const blob = await response.blob()
-    const url = URL.createObjectURL(blob)
+    const blobUrl = URL.createObjectURL(blob)
     
     const a = document.createElement('a')
-    a.href = url
+    a.href = blobUrl
     a.download = `ai-generated-${props.image.timestamp || Date.now()}.jpg`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+    URL.revokeObjectURL(blobUrl)
     
     showToastMessage('下载已开始')
   } catch (error) {
     console.error('下载失败:', error)
-    window.open(props.image.url, '_blank')
-    showToastMessage('正在新标签页打开图片')
+    showToastMessage('下载中...')
+    setTimeout(() => {
+      window.open(props.image.url, '_blank')
+    }, 500)
   }
 }
 
