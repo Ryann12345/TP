@@ -8,7 +8,7 @@
       <div class="preview-content">
         <div class="image-wrapper">
           <img 
-            :src="image.proxyUrl || getProxyUrl(image.url)" 
+            :src="image.blobUrl || getImageSrc(image)" 
             :alt="image.prompt"
             class="preview-image"
           />
@@ -85,12 +85,21 @@ const toastMessage = ref('')
 
 const getProxyUrl = (originalUrl) => {
   try {
-    const urlObj = new URL(originalUrl)
-    const pathAndQuery = urlObj.pathname + urlObj.search
-    return `/api/image-proxy${pathAndQuery}`
+    const encoded = btoa(unescape(encodeURIComponent(originalUrl)))
+    return `/api/fetch-image?b64=${encoded}`
   } catch (e) {
     return originalUrl
   }
+}
+
+const getImageSrc = (image) => {
+  if (image.proxyUrl) {
+    return image.proxyUrl
+  }
+  if (image.url) {
+    return getProxyUrl(image.url)
+  }
+  return ''
 }
 
 const styleNames = {
@@ -128,9 +137,10 @@ const showToastMessage = (message) => {
 }
 
 const downloadImage = async () => {
-  const proxyUrl = props.image.proxyUrl || getProxyUrl(props.image.url)
-  
   try {
+    showToastMessage('正在准备下载...')
+    
+    const proxyUrl = getImageSrc(props.image)
     const response = await fetch(proxyUrl, {
       method: 'GET',
       credentials: 'same-origin'

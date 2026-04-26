@@ -116,13 +116,6 @@
                 <p class="loading-text">正在生成图片...</p>
                 <p class="loading-hint">Pollinations.ai 正在处理中</p>
               </div>
-              <img 
-                :src="image.proxyUrl || getProxyUrl(image.url)" 
-                :alt="image.prompt"
-                class="generated-image hidden"
-                @load="onImageLoaded(index)"
-                @error="onImageError(index)"
-              />
             </template>
             
             <template v-else-if="image.status === 'error'">
@@ -143,11 +136,9 @@
             
             <template v-else>
               <img 
-                :src="image.proxyUrl || getProxyUrl(image.url)" 
+                :src="image.blobUrl || image.proxyUrl" 
                 :alt="image.prompt"
                 class="generated-image"
-                @load="onImageLoaded(index)"
-                @error="onImageError(index)"
                 @click="previewImage(image)"
               />
               <div class="image-overlay">
@@ -286,52 +277,72 @@ const generateImageUrl = (options = {}) => {
 
 const getProxyUrl = (originalUrl) => {
   try {
-    const urlObj = new URL(originalUrl)
-    const pathAndQuery = urlObj.pathname + urlObj.search
-    return `/api/image-proxy${pathAndQuery}`
+    const encoded = btoa(unescape(encodeURIComponent(originalUrl)))
+    return `/api/fetch-image?b64=${encoded}`
   } catch (e) {
     return originalUrl
   }
 }
 
-const checkImageViaProxy = async (proxyUrl, maxWaitTime) => {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    let timeoutId = null
+const fetchImageAsBlob = async (proxyUrl, timeout = 30000) => {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), timeout)
+  
+  try {
+    console.log(`[FetchImage] 正在获取: ${proxyUrl.substring(0, 80)}...`)
     
-    const cleanup = () => {
-      if (timeoutId) clearTimeout(timeoutId)
-      img.onload = null
-      img.onerror = null
+    const response = await fetch(proxyUrl, {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal: controller.signal
+    })
+    
+    clearTimeout(timeoutId)
+    
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
     }
     
-    img.onload = () => {
-      cleanup()
-      resolve(true)
+    const contentType = response.headers.get('Content-Type') || ''
+    console.log(`[FetchImage] 响应状态: ${response.status}, Content-Type: ${contentType}`)
+    
+    if (!contentType.startsWith('image/') && !contentType.startsWith('application/octet-stream')) {
+      throw new Error(`无效的 Content-Type: ${contentType}`)
     }
     
-    img.onerror = () => {
-      cleanup()
-      reject(new Error('图片加载失败'))
+    const blob = await response.blob()
+    console.log(`[FetchImage] 图片大小: ${blob.size} bytes, type: ${blob.type}`)
+    
+    if (blob.size < 100) {
+      throw new Error('图片数据过小，可能是占位图')
     }
     
-    timeoutId = setTimeout(() => {
-      cleanup()
-      reject(new Error('超时'))
-    }, maxWaitTime)
+    const blobUrl = URL.createObjectURL(blob)
+    return { success: true, blobUrl, blob }
     
-    img.src = proxyUrl
-  })
+  } catch (error) {
+    clearTimeout(timeoutId)
+    if (error.name === 'AbortError') {
+      throw new Error('请求超时')
+    }
+    throw error
+  }
 }
 
 const waitForImage = async (imageData, options = {}) => {
-  const maxWaitTime = options.maxWaitTime || 45000
+  const maxWaitTime = options.maxWaitTime || 90000
   const startTime = Date.now()
   const proxyUrl = getProxyUrl(imageData.url)
   
   let retryCount = 0
-  const maxRetries = 5
-  const retryDelay = 3000
+  const maxRetries = 15
+  const initialDelay = 8000
+  const retryDelay = 5000
+  
+  imageData.proxyUrl = proxyUrl
+  
+  console.log(`[WaitForImage] 开始等待图片生成，初始延迟 ${initialDelay/1000}秒...`)
+  await new Promise(resolve => setTimeout(resolve, initialDelay))
   
   const attemptLoad = async () => {
     const elapsed = Date.now() - startTime
@@ -343,27 +354,31 @@ const waitForImage = async (imageData, options = {}) => {
     }
     
     try {
-      console.log(`尝试加载图片 (${retryCount + 1}/${maxRetries}):`, proxyUrl)
+      console.log(`[WaitForImage] 尝试获取图片 (${retryCount + 1}/${maxRetries}): ${proxyUrl.substring(0, 60)}...`)
       
-      const result = await checkImageViaProxy(proxyUrl, Math.min(10000, maxWaitTime - elapsed))
+      const result = await fetchImageAsBlob(proxyUrl, Math.min(20000, maxWaitTime - elapsed))
       
-      if (result) {
+      if (result.success) {
         imageData.status = 'success'
         imageData.errorMessage = null
-        imageData.proxyUrl = proxyUrl
+        imageData.blobUrl = result.blobUrl
+        imageData.blob = result.blob
+        imageData.displayUrl = result.blobUrl
+        console.log(`[WaitForImage] 图片加载成功! blobUrl: ${result.blobUrl.substring(0, 40)}...`)
         return true
       }
     } catch (error) {
-      console.log(`尝试 ${retryCount + 1} 失败:`, error.message)
+      console.log(`[WaitForImage] 尝试 ${retryCount + 1} 失败:`, error.message)
       
       retryCount++
       
       if (retryCount >= maxRetries) {
         imageData.status = 'error'
-        imageData.errorMessage = '图片生成失败，请重试'
+        imageData.errorMessage = error.message || '图片生成失败，请重试'
         throw error
       }
       
+      console.log(`[WaitForImage] ${retryDelay/1000}秒后重试...`)
       await new Promise(resolve => setTimeout(resolve, retryDelay))
       return attemptLoad()
     }
@@ -522,24 +537,6 @@ const regenerateSingle = async (image) => {
   generatedImages.value = [...generatedImages.value]
 }
 
-const onImageLoaded = (index) => {
-  const image = generatedImages.value[index]
-  if (image && image.status !== 'success') {
-    image.status = 'success'
-    image.errorMessage = null
-    generatedImages.value = [...generatedImages.value]
-  }
-}
-
-const onImageError = (index) => {
-  const image = generatedImages.value[index]
-  if (image && image.status !== 'error') {
-    image.status = 'error'
-    image.errorMessage = image.errorMessage || '图片加载失败'
-    generatedImages.value = [...generatedImages.value]
-  }
-}
-
 const previewImage = (image) => {
   emit('preview', image)
 }
@@ -584,10 +581,10 @@ const openInNewTab = (image) => {
 }
 
 const downloadImage = async (image) => {
-  const proxyUrl = image.proxyUrl || getProxyUrl(image.url)
-  
   try {
-    const response = await fetch(proxyUrl, {
+    showToastMessage('正在准备下载...')
+    
+    const response = await fetch(image.proxyUrl || getProxyUrl(image.url), {
       method: 'GET',
       credentials: 'same-origin'
     })
